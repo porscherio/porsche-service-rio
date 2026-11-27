@@ -1,5 +1,22 @@
 <!DOCTYPE html>
-<!-- Porsche Service Rio PWA — v5.10.52 — Build: 2026-11-22 00:10 BRT -->
+<!-- Porsche Service Rio PWA — v5.10.53 — Build: 2026-11-27 15:00 BRT -->
+<!-- v5.10.53: TEMPO DE TRABALHO CONFIAVEL (Eytan, 27/11/2026). Casos reais no Work Log:
+     RO 30339 (Jose Carlos, 19/11): pausa sem linha no log; RO 30193 (Andre, 26/11):
+     conclusao com 1.795.722.534 segundos; RO 30290 (Andre, 19/11): sessao sem fim.
+     (1) LOG DE TRABALHO CONFIRMADO. O log_work de pausa/conclusao era no-cors: se falhava,
+         o erro era engolido e o app seguia para o release. O bloqueio saia, o percentual
+         era gravado e a linha do Work Log (com o tempo) nunca existia. Agora o log e lido
+         e confirmado como o release: sem OK do servidor aparece o mesmo modal
+         "Nao foi possivel salvar / Tentar novamente", e nada segue adiante sem ele.
+         Cada evento leva um event_id; o Code.gs 5.10.53 ignora reenvio do mesmo evento,
+         entao repetir nunca duplica linha.
+     (2) O 'started' continua sem travar a tela, mas agora e repetido em segundo plano
+         (ate 3 tentativas) enquanto a mesma tarefa estiver em andamento.
+     (3) CRONOMETRO COM INICIO ZERO. Depois de recarregar o app, "Nao, finalizar esta
+         tarefa" e em seguida "Cancelar, continuar a trabalhar" religava o cronometro
+         com taskStartedAtMs = 0, e o tempo virava a data atual em segundos (57 anos).
+         O inicio agora e definido nesse caminho, e o startTimer se protege sozinho.
+     Par com Code.gs 5.10.53 (sobe junto). A ordem de deploy entre os dois nao importa. -->
 <!-- v5.10.52: pastas de entrega no Dropbox alinhadas ao padrao pre-criado da RO —
      comprovante vai para 'pagamentos' (era 'pagamento') e OS para 'os assinada' (era
      'os_assinada'). So o nome da pasta muda; chaves internas e EntregaDocs iguais.
@@ -3363,7 +3380,7 @@ const API_URL     = 'https://script.google.com/macros/s/AKfycbyEXU1XIwlXfVveC56f
 //           SI panel CSS, HTML and JS integrated from SI_UI.html.
 //           Panel loads from ?action=getSICards and renders inline.
 // ═══════════════════════════════════════════════════════════════
-const APP_VERSION = '5.10.52';
+const APP_VERSION = '5.10.53';
 // v5.5.1: as notas da v5.4.0/5.4.1/5.4.2 viviam AQUI e nunca subiram para o
 //   cabecalho, que tinha parado na v5.3.1. Lido de cima para baixo, o
 //   arquivo mostrava 5.5.0 seguida de 5.3.1, com a 5.4.x aparecendo mil
@@ -3985,6 +4002,7 @@ function activeLockResume() {
   activeTask = activeTaskFromLock(lock);
   taskStartedAtMs = new Date(lock.started).getTime();
   seconds    = elapsedSecondsSince(lock.started);
+  if (!taskStartedAtMs || isNaN(taskStartedAtMs)) taskStartedAtMs = Date.now() - seconds * 1000; // v5.10.53
   photoCount = 0;
   gpsStart   = gpsCurrent;
 
@@ -4018,6 +4036,10 @@ function activeLockDiscardAndPause() {
   activeRO   = activeROFromLock(lock);
   activeTask = activeTaskFromLock(lock);
   seconds    = elapsedSecondsSince(lock.started);
+  // v5.10.53 — este caminho nunca definia o inicio. Depois de um reload ele vale 0,
+  // e "Cancelar — continuar a trabalhar" (goTo('s4') → startTimer) passava a contar
+  // desde 1970: caso RO 30193, 26/11/2026, conclusao com 1.795.722.534 s.
+  taskStartedAtMs = Date.now() - seconds * 1000;
   photoCount = 0;
   timerOn    = false; // this session's clock was never actually ticking
 
@@ -6194,7 +6216,7 @@ function startTask(j) {
   taskStartedAtMs=Date.now();
   document.getElementById('s4-remark-count').style.display='none';
   document.getElementById('s4-audio-count').style.display='none';
-  logWork('started', 0);
+  logWorkSegundoPlano_('started', 0);   // v5.10.53 — repetido em segundo plano se nao confirmar
   fetch(API_URL, {method:'POST', mode:'no-cors', body:JSON.stringify({action:'lock', ro_number:j.ro_number, jobline_id:j.jobline_id, tech:currentTech})});
   goTo('s4');
 }
@@ -6327,7 +6349,8 @@ async function confirmarPausa() {
   const secs = seconds;
   btnSalvando_(btn, true);
 
-  await logWork('paused', pct, task, secs);
+  // v5.10.53 — o log precisa do OK do servidor ANTES do release (ver logWorkConfirmado_).
+  if (!(await logWorkConfirmado_('paused', pct, task, secs))) { btnSalvando_(btn, false); return; }
   const succeeded = await releaseJoblineReliably({
     roNumber: task.ro_number, joblineId: task.jobline_id, tech: currentTech,
     pct: pct, elapsedSeconds: secs, isDefault: task.is_default,
@@ -6383,7 +6406,8 @@ async function confirmarConclusao() {
   const veic = activeRO ? vehicleWithYear(activeRO.vehicle, activeRO.vin) : '';
   btnSalvando_(btn, true);
 
-  await logWork(pct>=100?'completed':'paused', pct, task, secs);
+  // v5.10.53 — o log precisa do OK do servidor ANTES do release (ver logWorkConfirmado_).
+  if (!(await logWorkConfirmado_(pct>=100?'completed':'paused', pct, task, secs))) { btnSalvando_(btn, false); return; }
   const succeeded = await releaseJoblineReliably({
     roNumber: task.ro_number, joblineId: task.jobline_id, tech: currentTech,
     pct: pct, elapsedSeconds: secs, isDefault: task.is_default,
@@ -6409,18 +6433,71 @@ async function confirmarConclusao() {
 
 // v5.10.48 — aceita a tarefa e os segundos explícitos (cópia tirada no
 // início da pausa/conclusão). Sem eles, usa o estado global como antes.
-async function logWork(event, pct, task, secs) {
+//
+// v5.10.53 — LOG DE TRABALHO CONFIRMADO. Até a 5.10.52 este POST era
+// mode:'no-cors': a resposta era ilegível e qualquer falha (rede, timeout de
+// 15s) caía no catch e era engolida. Como o release logo abaixo É confirmado,
+// o resultado era bloqueio libertado + percentual gravado + NENHUMA linha no
+// Work Log, ou seja, tempo da sessão perdido sem aviso (caso RO 30339, Troca
+// das Velas, 19/11/2026). Agora o POST é legível, igual ao release, e:
+//   - logWorkBody_()        monta o corpo UMA vez (os reenvios mandam o mesmo);
+//   - logWorkEnviar_()      uma tentativa, devolve true só com { ok:true };
+//   - logWorkConfirmado_()  pausa/conclusão: repete pelo modal "Tentar
+//                           novamente" até confirmar, ou devolve false se o
+//                           técnico cancelar (nada segue para o release);
+//   - logWorkSegundoPlano_() 'started': não trava a tela, repete sozinho.
+// event_id identifica o evento; o Code.gs 5.10.53 ignora o reenvio de um
+// event_id já gravado, então repetir nunca duplica linha.
+function logWorkBody_(event, pct, task, secs) {
   const t = task || activeTask;
-  if (!t) return;
+  if (!t) return null;
+  const s = (secs == null ? seconds : secs);
+  return JSON.stringify({
+    action:'log_work', ro_number:t.ro_number, jobline_id:t.jobline_id,
+    job_description:t.job_description, tech:currentTech, event:event, pct:pct,
+    elapsed_seconds:s, gps_start:gpsStart||'', gps_stop:gpsCurrent||'', app_version:APP_VERSION,
+    event_id:[currentTech, t.jobline_id, event, pct, (event === 'started' ? taskStartedAtMs : s)].join('|'),
+  });
+}
+
+async function logWorkEnviar_(bodyStr) {
   try {
-    // v5.10.48 — com timeout: este await vem ANTES do release, então um
-    // fetch pendurado aqui segurava a conclusão inteira sem aviso nenhum.
-    await fetchComTimeout_(API_URL, {method:'POST', mode:'no-cors', body:JSON.stringify({
-      action:'log_work', ro_number:t.ro_number, jobline_id:t.jobline_id,
-      job_description:t.job_description, tech:currentTech, event:event, pct:pct,
-      elapsed_seconds:(secs == null ? seconds : secs), gps_start:gpsStart||'', gps_stop:gpsCurrent||'', app_version:APP_VERSION,
-    })}, 15000);
-  } catch(e) { console.warn('logWork failed', e); }
+    const res = await fetchComTimeout_(API_URL, { method:'POST', body: bodyStr }, RELEASE_TIMEOUT_MS).then(r => r.json());
+    return !!(res && res.ok === true);
+  } catch(e) { console.warn('logWork failed', e); return false; }
+}
+
+// Uma tentativa só. Mantido com a assinatura antiga; agora devolve true/false.
+async function logWork(event, pct, task, secs) {
+  const b = logWorkBody_(event, pct, task, secs);
+  if (!b) return true;
+  return logWorkEnviar_(b);
+}
+
+async function logWorkConfirmado_(event, pct, task, secs) {
+  const b = logWorkBody_(event, pct, task, secs);
+  if (!b) return true;
+  while (true) {
+    if (await logWorkEnviar_(b)) return true;
+    const tryAgain = await showSaveRetryModal();
+    if (!tryAgain) return false; // técnico cancelou — fica na mesma tela, nada mudou
+  }
+}
+
+// 'started': até 3 tentativas (já, +8s, +30s). Só repete enquanto a MESMA
+// sessão continuar aberta, para um 'started' atrasado nunca chegar depois do
+// 'paused'/'completed' da própria sessão.
+function logWorkSegundoPlano_(event, pct) {
+  const b = logWorkBody_(event, pct);
+  if (!b || !activeTask) return;
+  const jl = activeTask.jobline_id, t0 = taskStartedAtMs;
+  (async () => {
+    for (const espera of [0, 8000, 30000]) {
+      if (espera) await new Promise(r => setTimeout(r, espera));
+      if (!activeTask || activeTask.jobline_id !== jl || taskStartedAtMs !== t0) return;
+      if (await logWorkEnviar_(b)) return;
+    }
+  })();
 }
 
 // ── Timer ─────────────────────────────────────────────────────────
@@ -6439,7 +6516,7 @@ async function logWork(event, pct, task, secs) {
 // is what gets sent to the server on pause/complete, and now also
 // feeds the tech-hours report (Capacidade.gs v3.11+) — an inaccurate
 // timer here means inaccurate reported hours there.
-function startTimer(){ timerOn=true; timerIv=setInterval(()=>{seconds=Math.max(0,Math.floor((Date.now()-taskStartedAtMs)/1000));document.getElementById('timer-disp').textContent=fmtTime(seconds);},1000); }
+function startTimer(){ if(!taskStartedAtMs||isNaN(taskStartedAtMs)) taskStartedAtMs=Date.now()-(seconds||0)*1000; /* v5.10.53 — nunca contar desde 1970 */ timerOn=true; timerIv=setInterval(()=>{seconds=Math.max(0,Math.floor((Date.now()-taskStartedAtMs)/1000));document.getElementById('timer-disp').textContent=fmtTime(seconds);},1000); }
 function pauseTimer(){ if(timerIv){clearInterval(timerIv);timerIv=null;timerOn=false;} }
 function clearTimer(){ pauseTimer(); seconds=0; document.getElementById('timer-disp').textContent='00:00'; }
 
