@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- index.html — v5.10.56 (2026-12-02): Aprovacao de joblines em 3 estados (aprovar / cliente recusou / pendente), grava decision + decision_name(cliente) no saveApprovals. Sobe com Code.gs 5.10.56. -->
 <!-- index.html — v5.10.54 (2026-11-28 21:55 BRT): sobe junto com Code.gs 5.10.54 (rota polarisSearchBatch no backend). Sem mudanca no index. -->
 <!-- Porsche Service Rio PWA — v5.10.54 — Build: 2026-11-28 21:55 BRT -->
 <!-- v5.10.53: TEMPO DE TRABALHO CONFIAVEL (Eytan, 27/11/2026). Casos reais no Work Log:
@@ -1309,6 +1310,11 @@ input:focus{outline:none;border-color:var(--black)}
 .apv-warn{font-size:9px;font-weight:700;padding:3px 8px;border-radius:3px;letter-spacing:.02em;white-space:nowrap;flex-shrink:0;background:#FFF3CD;color:#8A6D00;border:1px solid #F0D875;cursor:help}
 .b-apv-ok{background:#1D9E75;color:#fff}
 .b-apv-no{background:#E00000;color:#fff}
+.apv-seg{display:inline-flex;gap:3px;flex-shrink:0}
+.apv-seg button{font-size:9px;font-weight:700;padding:5px 7px;border-radius:4px;border:1px solid var(--border);background:#fff;color:#999;cursor:pointer;white-space:nowrap;line-height:1.1}
+.apv-seg button.sel-ok{background:#1D9E75;color:#fff;border-color:#1D9E75}
+.apv-seg button.sel-no{background:#E00000;color:#fff;border-color:#E00000}
+.apv-seg button.sel-pend{background:#777;color:#fff;border-color:#777}
 /* ── Parts Requests (v1.8) ───────────────────────────────── */
 .parts-badge{display:inline-flex;align-items:center;gap:4px;font-size:9px;font-weight:700;padding:3px 9px;border-radius:20px;letter-spacing:.04em;cursor:pointer;white-space:nowrap;margin-top:6px;border:1px solid transparent}
 .pb-red{background:var(--danger-bg);color:var(--danger-text);border-color:var(--danger-border)}
@@ -2875,7 +2881,7 @@ html.ses-retomando #ses-splash{display:flex;position:fixed;inset:0;z-index:99999
       </div>
       <div class="scroll" style="padding:14px 16px">
         <div style="font-size:11px;color:#888;background:var(--bg);border-radius:6px;padding:8px 12px;margin-bottom:12px;line-height:1.5">
-          &#x2714; Marque as joblines aprovadas pelo cliente. Desmarcadas ficam como N&#xC3;O APROVADO. Joblines sem interac&#xE7;&#xE3;o n&#xE3;o ser&#xE3;o gravadas.
+          Para cada jobline: &#x2714; aprovar, <b>cliente &#x2716;</b> (cliente n&#xE3;o aprovou) ou <b>pend.</b> (aguardando o Aprovador). As etapas padr&#xE3;o da casa aparecem como APROVADO (padr&#xE3;o).
         </div>
         <div id="apv-jl-list"></div>
         <div style="height:14px"></div>
@@ -3381,7 +3387,7 @@ const API_URL     = 'https://script.google.com/macros/s/AKfycbyEXU1XIwlXfVveC56f
 //           SI panel CSS, HTML and JS integrated from SI_UI.html.
 //           Panel loads from ?action=getSICards and renders inline.
 // ═══════════════════════════════════════════════════════════════
-const APP_VERSION = '5.10.54';
+const APP_VERSION = '5.10.56';
 // v5.5.1: as notas da v5.4.0/5.4.1/5.4.2 viviam AQUI e nunca subiram para o
 //   cabecalho, que tinha parado na v5.3.1. Lido de cima para baixo, o
 //   arquivo mostrava 5.5.0 seguida de 5.3.1, com a 5.4.x aparecendo mil
@@ -3537,6 +3543,7 @@ let approvalCache = {}; // { roNumber: { jobDescription: true|false } }
 let warningCache  = {}; // { roNumber: { jobDescription: true|false } }
 let apvCurrentRO  = null;
 let apvCheckboxes = {}; // active editing session { jobDescription: bool|null }
+let apvDecisionCache = {}; // v5.10.56 { roNumber: { jobDescription: 'APROVADO'|'CLIENTE_RECUSOU'|'APROVADOR_PENDENTE'|null } }
 let partsSummaryCache = {}; // { roNumber: { color, total, red, yellow, green } }
 let partsDetailCache  = {}; // { roNumber: [ {part_key, status, ...} ] }
 let pkgCurrentRO = null;
@@ -7208,9 +7215,11 @@ async function apvSelectRO(roNumber) {
     if (results[0].status==='fulfilled' && Array.isArray(results[0].value)) {
       approvalCache[roNumber] = {};
       warningCache[roNumber]  = {};
+      apvDecisionCache[roNumber] = {};
       results[0].value.forEach(a => {
         approvalCache[roNumber][a.jobline] = a.approved;
         warningCache[roNumber][a.jobline]  = !!a.warning;
+        apvDecisionCache[roNumber][a.jobline] = a.decision || (a.approved ? 'APROVADO' : null);
       });
     }
 
@@ -7229,38 +7238,59 @@ async function apvSelectRO(roNumber) {
   }
 }
 
+// v5.10.56 — decisao em 3 estados por jobline: APROVADO / CLIENTE_RECUSOU / pendente.
+function apvSetDecision(idx, encDesc, dec) {
+  const desc = decodeURIComponent(encDesc);
+  apvCheckboxes[desc] = (dec === 'APROVADO' || dec === 'CLIENTE_RECUSOU') ? dec : null;
+  ['ap','cli','pen'].forEach(function(s){ var b=document.getElementById('apvseg-'+idx+'-'+s); if(b) b.className=''; });
+  if (dec === 'APROVADO')            { var b1=document.getElementById('apvseg-'+idx+'-ap');  if(b1) b1.className='sel-ok'; }
+  else if (dec === 'CLIENTE_RECUSOU'){ var b2=document.getElementById('apvseg-'+idx+'-cli'); if(b2) b2.className='sel-no'; }
+  else                               { var b3=document.getElementById('apvseg-'+idx+'-pen'); if(b3) b3.className='sel-pend'; }
+  var st = document.getElementById('apvst-'+idx);
+  if (st) {
+    if (dec === 'APROVADO')            { st.className='apv-status apv-ok';   st.textContent='✔ APROVADO'; }
+    else if (dec === 'CLIENTE_RECUSOU'){ st.className='apv-status apv-no';   st.textContent='✖ NÃO APROV. (cliente)'; }
+    else                               { st.className='apv-status apv-none'; st.textContent='Pendente'; }
+  }
+}
+
 function renderApvJoblines(roNumber, joblines) {
   joblines = joblines || [];
-  const cache    = approvalCache[roNumber] || {};
+  const dcache   = apvDecisionCache[roNumber] || {};
   const warnings = warningCache[roNumber]  || {};
   apvCheckboxes  = {};
-  joblines.forEach(j => {
-    apvCheckboxes[j.job_description] = j.job_description in cache ? cache[j.job_description] : null;
+  joblines.forEach(function(j){
+    var d = dcache[j.job_description];
+    apvCheckboxes[j.job_description] = (d === 'APROVADO' || d === 'CLIENTE_RECUSOU') ? d : null;
   });
 
   const rows = joblines.map(function(j, idx) {
-    const val   = j.is_default ? true : apvCheckboxes[j.job_description];
-    const stCls = j.is_default ? 'apv-ok' : (val === null ? 'apv-none' : (val ? 'apv-ok' : 'apv-no'));
-    const stTxt = j.is_default ? '✔ APROVADO (padrão)' : (val === null ? 'Pendente' : (val ? '✔ APROVADO' : '✖ NÃO APROVADO'));
-    const icon  = j.is_default ? '&#x1F4CB;' : '&#x1F527;';
-    // v3.1.0: shadow-approval warning — an automated reseed silently
-    // disagreed with the last human decision for this jobline. Purely
-    // informational; re-approving/re-denying via the checkbox below
-    // resolves it (the next human row becomes the newest, and the
-    // warning naturally clears on the next panel load).
-    const hasWarning = !j.is_default && !!warnings[j.job_description];
-    const warnBadge = hasWarning
+    if (j.is_default) {
+      return (
+        '<div class="apv-jl-row">' +
+          '<span class="apv-jl-desc">&#x1F4CB; '+j.job_description+'</span>' +
+          '<span class="apv-status apv-ok">&#x2714; APROVADO (padr&#xE3;o)</span>' +
+        '</div>'
+      );
+    }
+    var dec   = apvCheckboxes[j.job_description];
+    var stCls = dec === 'APROVADO' ? 'apv-ok' : (dec === 'CLIENTE_RECUSOU' ? 'apv-no' : 'apv-none');
+    var stTxt = dec === 'APROVADO' ? '✔ APROVADO' : (dec === 'CLIENTE_RECUSOU' ? '✖ NÃO APROV. (cliente)' : 'Pendente');
+    var hasWarning = !!warnings[j.job_description];
+    var warnBadge = hasWarning
       ? '<span class="apv-warn" title="Uma reavaliação automática do sistema divergiu da última decisão humana registada — confirme o estado atual.">&#x26A0; verificar histórico</span>'
       : '';
+    var enc = encodeURIComponent(j.job_description);
     return (
       '<div class="apv-jl-row'+(hasWarning?' apv-jl-row-warn':'')+'">' +
-        '<span class="apv-jl-desc">'+icon+' '+j.job_description+'</span>' +
+        '<span class="apv-jl-desc">&#x1F527; '+j.job_description+'</span>' +
         warnBadge +
         '<span class="apv-status '+stCls+'" id="apvst-'+idx+'">'+stTxt+'</span>' +
-        (j.is_default
-          ? '<input type="checkbox" class="apv-cb" checked disabled style="opacity:0.4">'
-          : '<input type="checkbox" class="apv-cb" id="apvcb-'+idx+'" data-idx="'+idx+
-            '" data-desc="'+encodeURIComponent(j.job_description)+'"'+(val===true?' checked':'')+'>') +
+        '<span class="apv-seg">' +
+          '<button id="apvseg-'+idx+'-ap"  class="'+(dec==='APROVADO'?'sel-ok':'')+'" onclick="apvSetDecision('+idx+',\''+enc+'\',\'APROVADO\')">&#x2714; aprovar</button>' +
+          '<button id="apvseg-'+idx+'-cli" class="'+(dec==='CLIENTE_RECUSOU'?'sel-no':'')+'" onclick="apvSetDecision('+idx+',\''+enc+'\',\'CLIENTE_RECUSOU\')">cliente &#x2716;</button>' +
+          '<button id="apvseg-'+idx+'-pen" class="'+(!dec?'sel-pend':'')+'" onclick="apvSetDecision('+idx+',\''+enc+'\',\'\')">pend.</button>' +
+        '</span>' +
       '</div>'
     );
   });
@@ -7269,40 +7299,36 @@ function renderApvJoblines(roNumber, joblines) {
   el.innerHTML = rows.length
     ? rows.join('')
     : '<div style="text-align:center;color:#aaa;font-size:13px;padding:30px 0">Nenhuma jobline.</div>';
-
-  el.querySelectorAll('.apv-cb').forEach(cb => {
-    cb.addEventListener('change', function() {
-      const desc   = decodeURIComponent(this.dataset.desc);
-      const idx    = this.dataset.idx;
-      apvCheckboxes[desc] = this.checked;
-      const st = document.getElementById('apvst-' + idx);
-      if (st) { st.className = 'apv-status '+(this.checked?'apv-ok':'apv-no'); st.textContent = this.checked?'✔ APROVADO':'✖ NÃO APROVADO'; }
-    });
-  });
 }
 
 function saveApprovals() {
   if (!apvCurrentRO) return;
-  const roNumber  = apvCurrentRO.ro_number;
-  const approvals = Object.entries(apvCheckboxes)
-    .map(([jobline, val]) => ({ jobline, approved: val === true }));
-
-  // Optimistic local update
-  approvalCache[roNumber] = {};
-  approvals.forEach(a => { approvalCache[roNumber][a.jobline] = a.approved; });
-
-  // Fire-and-forget (consistent with rest of codebase)
-  fetch(API_URL, {
-    method: 'POST', mode: 'no-cors',
-    body: JSON.stringify({ action:'saveApprovals', ro_number:roNumber, tech:currentTech, approvals }),
+  const roNumber = apvCurrentRO.ro_number;
+  const cliente  = apvCurrentRO.cust_name || '';
+  const approvals = Object.entries(apvCheckboxes).map(function(entry){
+    var jobline = entry[0], dec = entry[1];
+    if (dec === 'APROVADO')        return { jobline: jobline, approved: true,  decision: 'APROVADO' };
+    if (dec === 'CLIENTE_RECUSOU') return { jobline: jobline, approved: false, decision: 'CLIENTE_RECUSOU', decision_name: cliente };
+    return { jobline: jobline, approved: false, decision: 'APROVADOR_PENDENTE' };
   });
 
-  // Re-render joblines in the main view if this RO is open
+  approvalCache[roNumber]    = {};
+  apvDecisionCache[roNumber] = {};
+  approvals.forEach(function(a){
+    approvalCache[roNumber][a.jobline]    = a.approved;
+    apvDecisionCache[roNumber][a.jobline] = a.decision;
+  });
+
+  fetch(API_URL, {
+    method: 'POST', mode: 'no-cors',
+    body: JSON.stringify({ action:'saveApprovals', ro_number:roNumber, tech:currentTech, approvals:approvals }),
+  });
+
   if (liveJoblines[roNumber]) renderJoblines(roNumber, liveJoblines[roNumber]);
 
-  const nApv = approvals.filter(a=>a.approved).length;
-  const nNo  = approvals.filter(a=>!a.approved).length;
-  showToast('&#x2714; '+nApv+' aprovada(s) · '+nNo+' não aprovada(s) · guardado');
+  var nApv = approvals.filter(function(a){return a.decision==='APROVADO';}).length;
+  var nCli = approvals.filter(function(a){return a.decision==='CLIENTE_RECUSOU';}).length;
+  showToast('&#x2714; '+nApv+' aprovada(s) &middot; '+nCli+' recusada(s) pelo cliente &middot; guardado');
   closeApprovalPanel();
 }
 
